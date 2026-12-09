@@ -1,0 +1,28 @@
+name: aio_hub_psm_vpn
+description: "AIO HUB PSM VPN for Android — Flutter port of the Kotlin v1.5.0 app."
+# Prevent accidental publishing to pub.dev.
+publish_to: 'none'
+
+# TEST BUILD — distinct from the Kotlin v1.5.0 release (versionCode 36).
+# versionCode 1 / versionName 1.5.0-flutter-test.
+version: 1.5.0-flutter-test+1
+
+environment:
+  sdk: ^3.5.0
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # State management (AppState ChangeNotifier).
+  provider: ^6.1.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo_aiohub.jpg
