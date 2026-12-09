@@ -1,0 +1,74 @@
+# Flutter port — test APK build (debug, unsigned).
+#
+# TEST BUILD ONLY: versioned 1.5.0-flutter-test+1 (versionCode 1),
+# distinct from the Kotlin v1.5.0 release. No tag, no GitHub
+# Release, no update.json change. Alexander phone-tests the
+# artifact from this workflow before ANY release talk.
+#
+# The reassembled libv2ray.aar (68 MB) is NOT in the repo — its
+# three parts are, and this workflow reassembles + SHA-verifies
+# them (patched AAR, same hash the Kotlin v1.5.0 CI uses).
+
+name: Build Flutter test APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.50.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+          cache: true
+
+      - name: Reassemble libv2ray.aar + SHA-verify
+        run: |
+          cd android/app/libs
+          cat libv2ray.aar.part00 libv2ray.aar.part01 libv2ray.aar.part02 > libv2ray.aar
+          echo "cc70a84f197a4517ff00f232a6319fae2ef9a4ee1d9afeb01b8519adb6ab3448  libv2ray.aar" | sha256sum -c -
+          ls -la libv2ray.aar
+
+      - name: flutter pub get
+        run: flutter pub get
+
+      - name: flutter analyze
+        run: flutter analyze
+
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+      - name: Verify native-bridge markers in dex
+        run: |
+          APK=build/app/outputs/flutter-apk/app-debug.apk
+          ls -la "$APK"
+          cd build/app/outputs/flutter-apk
+          unzip -o -q app-debug.apk -d apk-unpacked
+          # The v1.5.0 Connect-crash fix must be present in the dex:
+          # GeoAssets .dat copy + go.Seq.setContext, plus the
+          # notification startEpoch guard and the selected-server key.
+          for m in GeoAssets setContext selectedServerForDisplay startEpoch; do
+            n=$(strings apk-unpacked/classes*.dex | grep -c "$m" || true)
+            echo "marker $m: $n"
+            if [ "$n" -eq 0 ]; then echo "::error::missing dex marker: $m"; exit 1; fi
+          done
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: aio-hub-psm-vpn-flutter-test-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error

@@ -522,14 +522,14 @@ class AppState extends ChangeNotifier {
       _favorites = favs
           .split(',')
           .map((s) => s.trim())
-          .where((s) => s.isNotEmpty())
+          .where((s) => s.isNotEmpty)
           .toSet();
       // Show the last-known premium state immediately (saved by the
       // last successful status/redeem call) instead of "0 days left"
       // while the fresh status is still loading.
       final savedDays = _asInt(prefs['premiumDaysLeft']);
       final savedExp = (prefs['premiumExpiresAt'] ?? '').toString();
-      if (savedDays > 0 || savedExp.isNotEmpty()) {
+      if (savedDays > 0 || savedExp.isNotEmpty) {
         _isPremium = true;
         _premiumDaysLeft = savedDays;
         _premiumExpiresAt = savedExp.isEmpty ? null : savedExp;
@@ -551,7 +551,7 @@ class AppState extends ChangeNotifier {
             .whereType<Map>()
             .map(ServerInfo.fromMap)
             .toList();
-        if (list.isNotEmpty()) {
+        if (list.isNotEmpty) {
           _servers = list;
           _isPremium = cached['isPremium'] == true ? true : _isPremium;
           hasCache = true;
@@ -1148,11 +1148,13 @@ class AppState extends ChangeNotifier {
     if (prep == null || prep['needed'] != true) {
       // VPN permission already granted — skip straight to step 2.
       await completeFirstLaunchVpnStep(granted: true);
+    } else {
+      // The native side launched the system prepare intent and this
+      // future completed only when the user answered it, so the
+      // grant flag arrives here — finish step 1 from it.
+      await completeFirstLaunchVpnStep(
+          granted: prep['granted'] == true);
     }
-    // Otherwise the native side launched the system prepare intent;
-    // its result arrives via the events channel, and main.dart must
-    // call completeFirstLaunchVpnStep(granted: ...) — the state
-    // snapshot itself carries no grant flag.
   }
 
   /// Entry point: user tapped Skip (or dismissed) the intro dialog.

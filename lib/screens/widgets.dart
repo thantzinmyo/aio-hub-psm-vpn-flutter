@@ -443,6 +443,20 @@ String stripFlagEmoji(String text) {
 // Shared widgets
 // =====================================================================
 
+/// Resolve the effective dark theme for [state]: 'dark' -> true,
+/// 'light' -> false, 'system' -> the platform brightness.
+bool isDarkTheme(AppState state, BuildContext context) {
+  return switch (state.theme) {
+    'light' => false,
+    'dark' => true,
+    _ => MediaQuery.platformBrightnessOf(context) == Brightness.dark,
+  };
+}
+
+// =====================================================================
+// Shared widgets
+// =====================================================================
+
 /// The gold button (Components.kt GoldButton): full width, 52 high,
 /// rounded 14, accent fill, on-accent bold label.
 class GoldButton extends StatelessWidget {
@@ -450,20 +464,17 @@ class GoldButton extends StatelessWidget {
     super.key,
     required this.text,
     required this.onClick,
+    required this.palette,
     this.enabled = true,
   });
 
   final String text;
   final VoidCallback onClick;
+  final AccentPalette palette;
   final bool enabled;
 
   @override
   Widget build(BuildContext context) {
-    final palette = accentPalette(
-      // The palette comes from the ambient AppState via the nearest
-      // provider in real use; fall back to gold when absent.
-      _paletteId(context),
-    );
     return SizedBox(
       width: double.infinity,
       height: 52,
@@ -487,41 +498,86 @@ class GoldButton extends StatelessWidget {
   }
 }
 
-String _paletteId(BuildContext context) {
-  // Screens pass the palette down through AppState; this helper only
-  // exists so GoldButton works standalone in previews. Real screens
-  // use GoldButton.withPalette below.
-  return 'gold';
-}
-
 /// A card with the gold-tinted look used all over Home/Servers:
-/// 1dp accent border (50% alpha), 16 radius, accent-tinted fill.
+/// 1dp accent border (50% alpha), 16 radius, accent-tinted fill
+/// (the palette accent, like Theme.kt's Accent() — NOT the scheme
+/// primary, which is the darker text-safe variant in light mode).
 class AioCard extends StatelessWidget {
   const AioCard({
     super.key,
     required this.child,
+    required this.palette,
     this.accentAlpha = 0.15,
     this.padding = const EdgeInsets.all(16),
   });
 
   final Widget child;
+  final AccentPalette palette;
   final double accentAlpha;
   final EdgeInsets padding;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: scheme.primary.withOpacity(accentAlpha),
+        color: palette.accent.withOpacity(accentAlpha),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: scheme.primary.withOpacity(0.5),
+          color: palette.accent.withOpacity(0.5),
         ),
       ),
       child: child,
+    );
+  }
+}
+
+/// The real AIO HUB PSM logo in a gold-ringed circle (Splash, About,
+/// AppHeader). [asset] is the Flutter asset for R.drawable.logo_aiohub
+/// ('assets/logo_aiohub.jpg' — main.dart must list it in pubspec).
+/// Falls back to a gold "AIO" disc when the asset is missing.
+class LogoCircle extends StatelessWidget {
+  const LogoCircle({
+    super.key,
+    required this.size,
+    required this.palette,
+    this.borderWidth = 2,
+    this.asset = 'assets/logo_aiohub.jpg',
+  });
+
+  final double size;
+  final AccentPalette palette;
+  final double borderWidth;
+  final String asset;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: palette.accent, width: borderWidth),
+      ),
+      child: ClipOval(
+        child: Image.asset(
+          asset,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Container(
+            color: palette.accent.withOpacity(0.2),
+            alignment: Alignment.center,
+            child: Text(
+              'AIO',
+              style: TextStyle(
+                color: palette.accent,
+                fontWeight: FontWeight.bold,
+                fontSize: size / 4,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -736,9 +792,7 @@ class ContactCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = accentPalette(state.themeColor);
-    final darkTheme = state.theme == 'dark' ||
-        (state.theme == 'system' &&
-            MediaQuery.platformBrightnessOf(context) == Brightness.dark);
+    final darkTheme = isDarkTheme(state, context);
     final accentText = palette.textFor(darkTheme);
     final scheme = Theme.of(context).colorScheme;
     return Padding(
@@ -803,8 +857,7 @@ class ContactCard extends StatelessWidget {
 
 /// Ping text + colour: green < 100ms, gold 100-300ms, red above;
 /// "—" when failed, "…" while testing, nothing when never tested.
-Widget? pingLine(AppState state, int? ping, bool pingTesting) {
-  final schemeIsDark = state.theme == 'dark';
+Widget? pingLine(AppState state, int? ping, bool pingTesting, bool darkTheme) {
   final palette = accentPalette(state.themeColor);
   final String? text;
   Color? color;
@@ -819,10 +872,10 @@ Widget? pingLine(AppState state, int? ping, bool pingTesting) {
   } else {
     text = '$ping ms';
     color = ping < 100
-        ? successText(schemeIsDark)
+        ? successText(darkTheme)
         : ping < 300
-            ? palette.textFor(schemeIsDark)
-            : dangerText(schemeIsDark);
+            ? palette.textFor(darkTheme)
+            : dangerText(darkTheme);
   }
   return Text(
     '${AppStrings.t(state, 'ping')}: $text',
@@ -863,7 +916,7 @@ class ServerRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = accentPalette(state.themeColor);
-    final darkTheme = state.theme == 'dark';
+    final darkTheme = isDarkTheme(state, context);
     final scheme = Theme.of(context).colorScheme;
     final locked =
         server.locked || (!server.free && !state.isPremium);
@@ -906,7 +959,8 @@ class ServerRow extends StatelessWidget {
                       );
                     }(),
                     if (!locked) ...[
-                      pingLine(state, ping, pingTesting) ?? const SizedBox.shrink(),
+                      pingLine(state, ping, pingTesting, darkTheme) ??
+                          const SizedBox.shrink(),
                       if (server.free && !state.isPremium)
                         Text(
                           freeRemaining > 0
@@ -1006,7 +1060,7 @@ class CustomServerRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = accentPalette(state.themeColor);
-    final darkTheme = state.theme == 'dark';
+    final darkTheme = isDarkTheme(state, context);
     final scheme = Theme.of(context).colorScheme;
     final displayName = formatServerName(custom.name);
     return Card(
@@ -1042,7 +1096,7 @@ class CustomServerRow extends StatelessWidget {
                         color: scheme.onSurface.withOpacity(0.75),
                       ),
                     ),
-                    pingLine(state, ping, pingTesting) ??
+                    pingLine(state, ping, pingTesting, darkTheme) ??
                         const SizedBox.shrink(),
                   ],
                 ),

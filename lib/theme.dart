@@ -264,6 +264,7 @@ class _NetworkCanvasState extends State<NetworkCanvas>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final List<_Particle> _particles;
+  late final AppLifecycleListener _lifecycleListener;
   int _tick = 0;
   bool _resumed = true;
 
@@ -286,7 +287,7 @@ class _NetworkCanvasState extends State<NetworkCanvas>
     )..addListener(_step);
     _controller.repeat();
     // Pause while the app is in the background (no battery cost).
-    AppLifecycleListener(
+    _lifecycleListener = AppLifecycleListener(
       onResume: () => _resumed = true,
       onPause: () => _resumed = false,
       onInactive: () => _resumed = false,
@@ -321,6 +322,7 @@ class _NetworkCanvasState extends State<NetworkCanvas>
 
   @override
   void dispose() {
+    _lifecycleListener.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -427,7 +429,7 @@ class AppHeader extends StatelessWidget {
               child: Image.asset(
                 logoAsset,
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
+                errorBuilder: (_, __, ___) => Container(
                   color: palette.accent.withOpacity(0.2),
                   alignment: Alignment.center,
                   child: Text(
