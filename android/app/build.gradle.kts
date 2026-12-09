@@ -49,6 +49,13 @@ android {
     }
 
     packaging {
+        // Legacy native-lib extraction (same behavior the manifest's
+        // android:extractNativeLibs="true" used to request — AGP 8.x
+        // rejects that attribute in the manifest and requires this
+        // build-script flag instead; without it :app:packageDebug fails).
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
