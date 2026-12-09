@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Strings used by NATIVE code only (notifications, service).
+         UI strings live in Dart (lib/l10n/strings.dart), copied from
+         the Kotlin app's res/values(-my)/strings.xml. -->
+    <string name="app_name">AIO HUB PSM</string>
+    <string name="blocked">Blocked (kill switch)</string>
+    <string name="connected">Connected</string>
+    <string name="connecting">Connecting…</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="premium_reminder_body">Your Premium expires in %1$d days. Contact Admin to renew.</string>
+    <string name="premium_reminder_body_today">Your Premium expires today. Contact Admin to renew.</string>
+    <string name="premium_reminder_title">Premium expiring soon</string>
+    <string name="premium_renew_msg">Contact Admin to renew before it ends.</string>
+    <string name="update_ready_text">Tap to install AIO HUB PSM %1$s</string>
+    <string name="update_ready_title">Update downloaded</string>
+</resources>
