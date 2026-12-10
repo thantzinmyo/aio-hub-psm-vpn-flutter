@@ -18,6 +18,18 @@ import java.util.UUID
  * themselves (keys they bought from the shop, separate from the
  * redeem-code Premium servers the Backend hands out).
  *
+ * NATIVE LINK VAULT (Flutter port, "full Flutter code" standard):
+ * the METADATA store moved to Dart (CustomStore in
+ * lib/services/custom_store.dart — names, protocols, subscription
+ * URLs and quota, in shared_preferences). This file stays native
+ * as the ONLY place server links live: CustomServerStore keeps the
+ * full objects (including the link) in EncryptedSharedPreferences
+ * "aiohub_custom", and the link parsing (linkDisplayName,
+ * parseSubscriptionBody, CustomServer.toServerInfo) stays here too.
+ * Dart never holds a link; the plugin resolves a name to its link
+ * at connect time and passes only metadata (name, protocol label)
+ * across.
+ *
  * The user pasted these links, so the user already has them — but
  * they are still stored ENCRYPTED (same approach as ServerCache)
  * and the raw link is NEVER shown in the UI (only the server name)
@@ -36,7 +48,8 @@ import java.util.UUID
  * owner's request) the report includes the FULL key / sub URL as
  * well as the key name + device + time, so the Admin can see exactly
  * which key/sub was added. The full value is forwarded only — the
- * Backend never stores it in its database.
+ * Backend never stores it in its database. The report is sent by
+ * DART now (ApiClient.reportKey) — the plugin no longer does it.
  */
 
 /** One server the user added: a pasted key or one imported from a subscription. */

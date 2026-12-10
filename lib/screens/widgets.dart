@@ -1025,10 +1025,28 @@ class ServerRow extends StatelessWidget {
 /// name, the protocol and the ping — but the key icon instead of a
 /// country flag (a custom key has no country) and a delete button
 /// instead of a lock/free badge. The raw link is never shown.
-///
-/// NOTE: the protocol sub-line cannot be shown here — the link (and
-/// its protocol) never reaches Dart (CONTRACT.md), so the row shows
-/// the subscription name / "My server" only.
+/// The protocol IS shown: the native side passes it as metadata
+/// (a display label derived from the link scheme) alongside the
+/// server name — the link itself never crosses.
+
+/// Protocol sub-line (Screens.kt CustomServerRow, exact logic):
+/// the protocol shows as "$proto • $sub" unless the formatted
+/// name already carries it, in which case just "$sub".
+String _customSubLine(
+  AppState state,
+  CustomServer custom,
+  String? subName,
+  String displayName,
+) {
+  final proto = custom.protocol;
+  final base = subName ?? AppStrings.t(state, 'custom_server');
+  if (proto.isNotEmpty &&
+      displayName.toLowerCase().contains(proto.toLowerCase())) {
+    return base;
+  }
+  return '$proto • $base';
+}
+
 class CustomServerRow extends StatelessWidget {
   const CustomServerRow({
     super.key,
@@ -1089,8 +1107,11 @@ class CustomServerRow extends StatelessWidget {
                       displayName,
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
+                    // Protocol sub-line (Screens.kt CustomServerRow):
+                    // the protocol shows unless the formatted name
+                    // already carries it.
                     Text(
-                      subName ?? AppStrings.t(state, 'custom_server'),
+                      _customSubLine(state, custom, subName, displayName),
                       style: TextStyle(
                         fontSize: 13,
                         color: scheme.onSurface.withOpacity(0.75),

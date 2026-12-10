@@ -1,9 +1,26 @@
-// AppState — port of ui/MainViewModel.kt (state + logic only; the
-// native side owns the tunnel, the feed and the prefs store).
+// AppState — port of ui/MainViewModel.kt (state + logic only).
 //
-// The native plugin is lib/services/vpn_api.dart (written by another
-// agent). AppState calls ONLY the methods listed in CONTRACT.md, with
-// these assumed Dart signatures:
+// Dart owns ALL app logic now ("full Flutter code" standard). The
+// native plugin (lib/services/vpn_api.dart) is a thin bridge to the
+// VPN engine only — see CONTRACT.md. The Dart services are:
+//
+//   services/api_client.dart     — Backend API: redeem, getStatus,
+//                                  reportKey, update check (HTTP).
+//                                  The free-usage report stays
+//                                  native (VpnManager calls it from
+//                                  the service while the UI is dead).
+//   services/custom_store.dart   — custom-server / subscription
+//                                  METADATA store (shared_prefs).
+//                                  Links stay in the native vault.
+//   services/usage_history.dart  — per-day usage history.
+//   services/ping_service.dart   — TCP ping via Socket.connect.
+//   services/update_checker.dart — update check (DISABLED in this
+//                                  test build — see the file header).
+//   services/premium_reminder.dart — premium-expiry notification.
+//   services/crash_reporter.dart — Dart crash handling + screen.
+//
+// The native plugin is called ONLY for the methods listed in
+// CONTRACT.md, with these assumed Dart signatures:
 //
 //   Future<String> getDeviceId()
 //   Future<Map<String, dynamic>> getPrefs()
@@ -15,11 +32,6 @@
 //     -> {servers: [...], isPremium: bool} | null
 //   Future<Map<String, dynamic>> refreshServers()
 //     -> {ok, servers, isPremium, error?}
-//   Future<Map<String, dynamic>> getStatus()
-//     -> {ok, isPremium, daysLeft, expiresAt, freeUsedSeconds,
-//         freeRemainingSeconds, error?}
-//   Future<Map<String, dynamic>> redeem({required String code})
-//     -> {ok, isPremium, daysLeft, expiresAt, error?, messageMy?}
 //   Future<Map<String, dynamic>> connect({required String name})
 //     -> {ok, error?, permissionNeeded?}
 //   Future<void> disconnect()
@@ -30,23 +42,25 @@
 //   Future<void> selectServer({required String name})
 //   Future<String> getSelectedServer()
 //   Future<List<Map<String, dynamic>>> getCustomServers()
-//     -> [{id, name, source, subId}] (NO link — links never reach Dart)
+//     -> [{id, name, protocol, source, subId, addedAt}] (NO link —
+//        MIGRATION-ONLY read, used once by CustomStore.init())
 //   Future<Map<String, dynamic>> addCustomKey({required String link})
-//     -> {ok, error?, name?}  error keys: empty_key / invalid_key /
-//        unsupported_key / key_already_added
+//     -> {ok, error?, name?, id?, protocol?}  error keys: empty_key /
+//        invalid_key / unsupported_key / key_already_added
 //   Future<void> removeCustomServer({required String id})
 //   Future<List<Map<String, dynamic>>> getSubscriptions()
-//     -> [{id, name, url, lastRefresh, usage: {upload, download, total,
-//         expire}}]
+//     -> [{id, name, url, lastRefresh, usage: {upload, download,
+//         total, expire}}] (MIGRATION-ONLY read)
 //   Future<Map<String, dynamic>> addSubscription({required String name,
-//     required String url}) -> {ok, error?}
+//     required String url}) -> {ok, error?, sub?, servers?}
 //   Future<Map<String, dynamic>> refreshSubscription({required String id})
-//     -> {ok, error?}
+//     -> {ok, error?, sub?, servers?}
 //   Future<void> removeSubscription({required String id})
-//   Future<Map<String, dynamic>> testPing()  -> {name: ms, ...} (-1 = failed)
-//   Future<Map<String, dynamic>> getUsageHistory()
-//     -> {todayDown, todayUp, monthDown, monthUp,
-//         last7: [{date, down, up}]}
+//   Future<List<Map<String, dynamic>>> getServerEndpoints()
+//     -> [{name, host, port, protocol}] (ping metadata, NO link)
+//   Future<List<InstalledApp>> getInstalledApps()
+//     -> [{label, packageName, icon}] (split-tunnel picker)
+//   Future<void> syncFreeUsed({required int seconds})
 //   Future<void> dismissFreeLimit()
 //   Future<Map<String, dynamic>> getAppVersion()
 //     -> {versionCode, versionName}
@@ -62,22 +76,31 @@
 //
 // Notes vs the Kotlin ViewModel:
 // - The in-app update flow is DISABLED in this test build
-//   (CONTRACT getUpdateInfo -> {available: false}); there is no
-//   updateState / downloadState here. Contact "Check for Updates"
+//   (UpdateChecker is implemented but gated off — the Backend
+//   serves the Kotlin v1.5.0 manifest). Contact "Check for Updates"
 //   shows a test-build message instead.
 // - needsRecreate does not exist: a language change just rebuilds
 //   through notifyListeners (Flutter has no Activity to recreate).
 // - The free-server daily limit is 2 hours/day (7200 s,
 //   ApiConfig.FREE_DAILY_LIMIT_SECONDS).
-// - reportKeyAdd (the quiet admin report on key/sub add) lives
-//   natively — Dart never sees the key/sub URL, so it cannot report
-//   it. The native plugin is expected to do that report.
+// - reportKey (the quiet admin report on key/sub add) is done by
+//   Dart now, with the key/sub URL transient in memory at add time.
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'l10n/strings.dart';
+import 'services/api_client.dart';
+import 'services/custom_store.dart';
+import 'services/ping_service.dart';
+import 'services/premium_reminder.dart';
+import 'services/update_checker.dart';
+import 'services/usage_history.dart';
 import 'services/vpn_api.dart';
+
+export 'services/custom_store.dart' show CustomServer, SubUsage, Subscription;
+export 'services/usage_history.dart' show UsageDay, UsageHistory;
 
 /// Free-server daily limit, seconds (ApiConfig.FREE_DAILY_LIMIT_SECONDS).
 const int freeDailyLimitSeconds = 7200;
@@ -110,169 +133,14 @@ class ServerInfo {
   final bool locked;
 }
 
-/// A server the user added (pasted key or subscription import).
-/// No link — it never leaves native code.
-class CustomServer {
-  const CustomServer({
-    required this.id,
-    required this.name,
-    this.source = 'manual',
-    this.subId,
-  });
-
-  factory CustomServer.fromMap(Map<dynamic, dynamic> m) {
-    return CustomServer(
-      id: (m['id'] ?? '').toString(),
-      name: (m['name'] ?? '').toString(),
-      source: (m['source'] ?? 'manual').toString(),
-      subId: m['subId']?.toString(),
-    );
-  }
-
-  final String id;
-  final String name;
-
-  /// 'manual' (pasted key) or 'sub' (subscription import).
-  final String source;
-
-  /// Subscription id this server came from, or null.
-  final String? subId;
-
-  /// Feed-shaped view (free=false / locked=false, like the Kotlin
-  /// toServerInfo(): custom servers are never premium-locked and
-  /// never count against the free-server limit). The protocol is
-  /// unknown in Dart — the link (and its protocol) never reaches us.
-  ServerInfo toServerInfo() => ServerInfo(name: name);
-}
-
-/// Panel quota/expiry for one subscription (SubUsage in
-/// data/CustomServers.kt).
-class SubUsage {
-  const SubUsage({
-    this.upload = 0,
-    this.download = 0,
-    this.total = 0,
-    this.expire = 0,
-  });
-
-  factory SubUsage.fromMap(Map<dynamic, dynamic>? m) {
-    if (m == null) return const SubUsage();
-    return SubUsage(
-      upload: _asInt(m['upload']),
-      download: _asInt(m['download']),
-      total: _asInt(m['total']),
-      expire: _asInt(m['expire']),
-    );
-  }
-
-  final int upload;
-  final int download;
-  final int total;
-
-  /// Unix seconds (the panel's Subscription-Userinfo `expire`).
-  final int expire;
-
-  int get used => upload + download;
-  int get remaining => total > 0 ? (total - used < 0 ? 0 : total - used) : 0;
-
-  /// True when the panel sent any quota/expiry at all.
-  bool get hasData => total > 0 || expire > 0;
-
-  /// Fraction used, 0..1, for a progress bar (0 when no quota).
-  double get usedFraction =>
-      total > 0 ? (used / total).clamp(0.0, 1.0) : 0.0;
-}
-
-class Subscription {
-  const Subscription({
-    required this.id,
-    required this.name,
-    required this.url,
-    this.lastRefresh = 0,
-    this.usage = const SubUsage(),
-  });
-
-  factory Subscription.fromMap(Map<dynamic, dynamic> m) {
-    return Subscription(
-      id: (m['id'] ?? '').toString(),
-      name: (m['name'] ?? '').toString(),
-      url: (m['url'] ?? '').toString(),
-      lastRefresh: _asInt(m['lastRefresh']),
-      usage: SubUsage.fromMap(
-        m['usage'] is Map ? m['usage'] as Map<dynamic, dynamic> : null,
-      ),
-    );
-  }
-
-  final String id;
-  final String name;
-  final String url;
-
-  /// Last refresh, epoch millis.
-  final int lastRefresh;
-  final SubUsage usage;
-}
-
-/// One day's carried bytes (down + up).
-class UsageDay {
-  const UsageDay({required this.date, this.down = 0, this.up = 0});
-
-  factory UsageDay.fromMap(Map<dynamic, dynamic> m) {
-    return UsageDay(
-      date: (m['date'] ?? '').toString(),
-      down: _asInt(m['down']),
-      up: _asInt(m['up']),
-    );
-  }
-
-  final String date; // "yyyy-MM-dd"
-  final int down;
-  final int up;
-  int get total => down + up;
-}
-
-/// Everything the Data Usage card shows.
-class UsageHistory {
-  const UsageHistory({
-    this.todayDown = 0,
-    this.todayUp = 0,
-    this.monthDown = 0,
-    this.monthUp = 0,
-    this.recentDays = const [],
-  });
-
-  factory UsageHistory.fromMap(Map<dynamic, dynamic>? m) {
-    if (m == null) return const UsageHistory();
-    final last7 = (m['last7'] as List? ?? [])
-        .whereType<Map>()
-        .map(UsageDay.fromMap)
-        .toList();
-    // Like UsageHistory.kt: last 7 days WITH usage, most recent
-    // first, excluding today.
-    final today = _todayString();
-    final recent = last7
-        .where((d) => d.date != today && d.total > 0)
-        .toList()
-      ..sort((a, b) => b.date.compareTo(a.date));
-    return UsageHistory(
-      todayDown: _asInt(m['todayDown']),
-      todayUp: _asInt(m['todayUp']),
-      monthDown: _asInt(m['monthDown']),
-      monthUp: _asInt(m['monthUp']),
-      recentDays: recent,
-    );
-  }
-
-  final int todayDown;
-  final int todayUp;
-  final int monthDown;
-  final int monthUp;
-
-  /// Last 7 days with usage, most recent first, excluding today.
-  final List<UsageDay> recentDays;
-
-  int get todayTotal => todayDown + todayUp;
-  int get monthTotal => monthDown + monthUp;
+/// Feed-shaped view of a custom server (free=false / locked=false,
+/// like the Kotlin toServerInfo(): custom servers are never
+/// premium-locked and never count against the free-server limit).
+/// The protocol is the native display label now (it used to be
+/// unknown in Dart — the link never reaches us).
+extension CustomServerInfo on CustomServer {
+  ServerInfo toServerInfo() =>
+      ServerInfo(name: name, protocol: protocol);
 }
 
 enum VpnConnection { disconnected, connecting, connected, blocked, error }
@@ -308,6 +176,72 @@ class AppState extends ChangeNotifier {
   AppState(this._api);
 
   final VpnApi _api;
+
+  /// Dart services (the "full Flutter code" standard): the Backend
+  /// API, the custom metadata store, usage history, ping, the
+  /// update check and the premium reminder. The native plugin is
+  /// only the thin bridge to the VPN engine.
+  final ApiClient _apiClient = ApiClient.create();
+  final CustomStore _customStore = CustomStore();
+  final UsageHistoryService _usageHistoryService =
+      UsageHistoryService();
+  final PingService _pingService = PingService();
+  final PremiumReminder _premiumReminder = PremiumReminder();
+  late final UpdateChecker _updateChecker =
+      UpdateChecker(_apiClient);
+
+  /// The in-app update flow is DISABLED in this test build — the
+  /// Flutter port has no published update.json yet, and the Backend
+  /// serves the Kotlin v1.5.0 manifest (versionCode 36). Flip this
+  /// when the Flutter release + update.json exist.
+  static const bool updatesEnabled = false;
+
+  /// Last sessionDown/sessionUp seen, for per-second usage deltas.
+  int _lastSessionDown = 0;
+  int _lastSessionUp = 0;
+
+  /// Last todayDown/todayUp seen in a snapshot (VpnManager's
+  /// authoritative counters), for the usage top-up.
+  int _lastTodayDown = 0;
+  int _lastTodayUp = 0;
+
+  /// Installed apps for the split-tunnel picker (cached; null =
+  /// not loaded yet).
+  List<InstalledApp>? _installedApps;
+  List<InstalledApp>? get installedApps => _installedApps;
+
+  /// Dart crash trace (CrashReporter) — AppShell shows the crash
+  /// screen while this is set.
+  String? _crashTrace;
+  String? get crashTrace => _crashTrace;
+
+  void setCrashTrace(String trace) {
+    _crashTrace = trace;
+    notifyListeners();
+  }
+
+  void clearCrashTrace() {
+    if (_crashTrace != null) {
+      _crashTrace = null;
+      notifyListeners();
+    }
+  }
+
+  /// Route requested by a notification tap ('redeem'). AppShell
+  /// navigates to it once, then it is cleared.
+  String? _notificationRoute;
+  String? get notificationRoute => _notificationRoute;
+
+  void setNotificationRoute(String route) {
+    _notificationRoute = route;
+    notifyListeners();
+  }
+
+  String? consumeNotificationRoute() {
+    final route = _notificationRoute;
+    _notificationRoute = null;
+    return route;
+  }
 
   bool _initialized = false;
   bool get initialized => _initialized;
@@ -449,8 +383,8 @@ class AppState extends ChangeNotifier {
   String _lastRedeemedCode = '';
   String get lastRedeemedCode => _lastRedeemedCode;
 
-  UsageHistory _usageHistory = const UsageHistory();
-  UsageHistory get usageHistory => _usageHistory;
+  /// The Data Usage card reads this (Dart UsageHistoryService).
+  UsageHistory get usageHistory => _usageHistoryService.snapshot;
 
   RedeemState _redeemState = const RedeemState();
   RedeemState get redeemState => _redeemState;
@@ -537,10 +471,26 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     notifyListeners();
 
+    // Premium reminder channel (notification delivery is a Dart
+    // plugin now). The tap opens the Redeem screen.
+    try {
+      await _premiumReminder.init(
+        channelName: AppStrings.t(this, 'premium_reminder_title'),
+        channelDescription: AppStrings.t(this, 'premium_renew_msg'),
+        onTapRedeem: () => setNotificationRoute('redeem'),
+      );
+    } catch (_) {}
+
+    // One VPN-state snapshot first: the usage-history seed needs
+    // the VpnManager today counters from it.
+    await refreshVpnState();
     // Custom servers / subscriptions first: they are there from the
     // first frame even if the Backend feed is unreachable.
     await refreshCustomServers();
-    await _loadUsageHistory();
+    await _usageHistoryService.init(
+      seedTodayDown: _lastTodayDown,
+      seedTodayUp: _lastTodayUp,
+    );
     // Show the cached server list instantly; only hit the network
     // when there is no saved list at all.
     var hasCache = false;
@@ -561,7 +511,6 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     if (!hasCache) await refreshServers();
     await refreshStatus();
-    await refreshVpnState();
 
     // Poll getVpnState every 1s while connected/connecting (speeds,
     // free-time countdown, IP). The EventChannel (wired by main.dart
@@ -577,6 +526,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _apiClient.close();
     super.dispose();
   }
 
@@ -592,6 +542,7 @@ class AppState extends ChangeNotifier {
       'error' => VpnConnection.error,
       _ => VpnConnection.disconnected,
     };
+    final wasConnected = _vpnState == VpnConnection.connected;
     _vpnState = next;
     _vpnErrorCode = m['errorCode']?.toString();
     _vpnServerName = (m['serverName'] ?? '').toString();
@@ -601,8 +552,41 @@ class AppState extends ChangeNotifier {
     _connectedSinceMs = _asInt(m['connectedSince']);
     _sessionDown = _asInt(m['sessionDown']);
     _sessionUp = _asInt(m['sessionUp']);
+    // VpnManager today counters (authoritative cumulative totals,
+    // kept for the usage-history seed / top-up).
+    if (m['todayDown'] != null) _lastTodayDown = _asInt(m['todayDown']);
+    if (m['todayUp'] != null) _lastTodayUp = _asInt(m['todayUp']);
     if (m['freeUsedSeconds'] != null) {
       _freeUsedSeconds = _asInt(m['freeUsedSeconds']);
+    }
+    // Route backend calls via the V2Ray SOCKS proxy while connected
+    // (ApiClient, port of vpnAwareProxySelector).
+    _apiClient.useSocks = next == VpnConnection.connected;
+    // Usage history: record the session counters' advance while
+    // connected. Deltas are idempotent — the same advance is never
+    // counted twice, whether the snapshot came from the 1s poll or
+    // the events channel — and a session reset (counters back to 0)
+    // just re-seeds the baseline.
+    if (next == VpnConnection.connected) {
+      final downDelta = _sessionDown - _lastSessionDown;
+      final upDelta = _sessionUp - _lastSessionUp;
+      _lastSessionDown = _sessionDown;
+      _lastSessionUp = _sessionUp;
+      if (downDelta > 0 || upDelta > 0) {
+        unawaited(_usageHistoryService.record(
+          downDelta > 0 ? downDelta : 0,
+          upDelta > 0 ? upDelta : 0,
+          managerTodayDown: _lastTodayDown,
+          managerTodayUp: _lastTodayUp,
+        ));
+      }
+    } else {
+      _lastSessionDown = 0;
+      _lastSessionUp = 0;
+      if (wasConnected) {
+        // Leaving connected: flush the history now.
+        unawaited(_usageHistoryService.flush());
+      }
     }
     final reached = m['freeLimitReached'] == true;
     if (reached && !_freeLimitReached) {
@@ -625,14 +609,6 @@ class AppState extends ChangeNotifier {
   /// Called by main.dart for every EventChannel snapshot.
   void onVpnStateEvent(Map<dynamic, dynamic> snapshot) {
     _applyVpnState(snapshot);
-  }
-
-  Future<void> _loadUsageHistory() async {
-    try {
-      _usageHistory =
-          UsageHistory.fromMap(await _api.getUsageHistory());
-      notifyListeners();
-    } catch (_) {}
   }
 
   // ---- Servers ---------------------------------------------------------
@@ -664,17 +640,33 @@ class AppState extends ChangeNotifier {
 
   Future<void> refreshStatus() async {
     try {
-      final res = await _api.getStatus();
-      if (res['ok'] == true) {
-        _isPremium = res['isPremium'] == true;
-        _premiumDaysLeft = _asInt(res['daysLeft']);
-        final exp = (res['expiresAt'] ?? '').toString();
-        _premiumExpiresAt = exp.isEmpty ? null : exp;
-        if (res['freeUsedSeconds'] != null) {
-          _freeUsedSeconds = _asInt(res['freeUsedSeconds']);
-        }
+      final res = await _apiClient.getStatus(
+        _deviceId,
+        date: _todayString(),
+      );
+      if (res != null && res.ok) {
+        _isPremium = res.isPremium;
+        _premiumDaysLeft = res.daysLeft;
+        _premiumExpiresAt = res.expiresAt;
+        _freeUsedSeconds = res.freeUsedSeconds;
+        // Adopt the Backend's free-used total into the service's
+        // local counter (same as the old native getStatus).
+        try {
+          await _api.syncFreeUsed(seconds: res.freeUsedSeconds);
+        } catch (_) {}
         await _savePremiumPrefs();
         notifyListeners();
+        // Premium-expiry reminder: at most once a day, 3 days or
+        // less left (PremiumReminder gates on the date itself).
+        if (_isPremium) {
+          unawaited(_premiumReminder.maybeNotify(
+            daysLeft: _premiumDaysLeft,
+            title: AppStrings.t(this, 'premium_reminder_title'),
+            bodyToday:
+                AppStrings.t(this, 'premium_reminder_body_today'),
+            bodyDays: AppStrings.t(this, 'premium_reminder_body'),
+          ));
+        }
       }
     } catch (_) {}
   }
@@ -687,16 +679,15 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Read customs + subscriptions from the Dart store (the native
+  /// vault is only read once, at CustomStore.init migration time).
   Future<void> refreshCustomServers() async {
-    try {
-      final customs = await _api.getCustomServers();
-      _customServers =
-          customs.map((m) => CustomServer.fromMap(m)).toList();
-    } catch (_) {}
-    try {
-      final subs = await _api.getSubscriptions();
-      _subscriptions = subs.map((m) => Subscription.fromMap(m)).toList();
-    } catch (_) {}
+    await _customStore.init(
+      readNativeCustoms: () => _api.getCustomServers(),
+      readNativeSubs: () => _api.getSubscriptions(),
+    );
+    _customServers = List.of(_customStore.servers);
+    _subscriptions = List.of(_customStore.subscriptions);
     notifyListeners();
   }
 
@@ -869,18 +860,46 @@ class AppState extends ChangeNotifier {
   // ---- Ping / favourites -------------------------------------------------
 
   /// Measure every server's latency in parallel; results land in pingMs.
+  /// Measure every server's latency in parallel (Dart
+  /// PingService over the native endpoints); results land in pingMs.
   Future<void> testPing() async {
     if (_pingTesting) return;
     _pingTesting = true;
     notifyListeners();
     try {
-      final res = await _api.testPing();
-      _pingMs = res.map((k, v) => MapEntry(k.toString(), _asInt(v)));
+      final endpoints = (await _api.getServerEndpoints())
+          .map(ServerEndpoint.fromMap)
+          .toList();
+      _pingMs = await _pingService.pingAll(endpoints);
     } catch (_) {
     } finally {
       _pingTesting = false;
       notifyListeners();
     }
+  }
+
+  /// Installed apps for the split-tunnel picker (cached after the
+  /// first load — the native query + icon work is slow).
+  Future<List<InstalledApp>> loadInstalledApps() async {
+    final cached = _installedApps;
+    if (cached != null) return cached;
+    try {
+      final apps = await _api.getInstalledApps();
+      _installedApps = apps;
+      return apps;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// In-app update check. DISABLED in this test build
+  /// (updatesEnabled == false) — the Flutter port has no published
+  /// update.json yet, and the Backend serves the Kotlin v1.5.0
+  /// manifest. Returns Failed while disabled so a caller can show
+  /// the test-build message.
+  Future<UpdateCheckResult> checkForUpdates() async {
+    if (!updatesEnabled) return const UpdateFailed();
+    return _updateChecker.checkDetailed(_appVersionCode);
   }
 
   Future<void> toggleFavorite(String name) async {
@@ -903,12 +922,35 @@ class AppState extends ChangeNotifier {
   /// Add one pasted key. Returns null on success, or an error key
   /// ("empty_key" / "invalid_key" / "unsupported_key" /
   /// "key_already_added") for the UI to show. The native side
-  /// validates the link (Dart never sees it).
+  /// validates the link and stores it in the vault; Dart persists
+  /// only the returned metadata. The key-add report (full key, for
+  /// the Admin) is sent by Dart here — the link is in Dart memory
+  /// only transiently at paste time and is never stored.
   Future<String?> addCustomKey(String link) async {
     try {
       final res = await _api.addCustomKey(link: link);
       if (res['ok'] == true) {
-        await refreshCustomServers();
+        final created = CustomServer(
+          id: (res['id'] ?? '').toString(),
+          name: (res['name'] ?? '').toString(),
+          protocol: (res['protocol'] ?? '').toString(),
+          source: 'manual',
+          addedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        if (created.id.isNotEmpty && created.name.isNotEmpty) {
+          final next = List.of(_customServers)..add(created);
+          await _customStore.saveServers(next);
+          _customServers = next;
+          notifyListeners();
+        } else {
+          await refreshCustomServers();
+        }
+        unawaited(_apiClient.reportKey(
+          _deviceId,
+          created.name,
+          'key',
+          link.trim(),
+        ));
         return null;
       }
       return (res['error'] ?? 'invalid_key').toString();
@@ -927,6 +969,7 @@ class AppState extends ChangeNotifier {
       await _api.removeCustomServer(id: id);
     } catch (_) {}
     _customServers = _customServers.where((c) => c.id != id).toList();
+    await _customStore.saveServers(_customServers);
     if (item != null) {
       if (_favorites.remove(item.name)) {
         try {
@@ -955,11 +998,23 @@ class AppState extends ChangeNotifier {
     if (_subLoading) return;
     _subLoading = true;
     notifyListeners();
+    final isNew = !_subscriptions.any((s) => s.url == cleanUrl);
     try {
       final res =
           await _api.addSubscription(name: name, url: cleanUrl);
       if (res['ok'] == true) {
-        await refreshCustomServers();
+        await _applySubResult(res);
+        if (isNew) {
+          final sub = _subscriptions
+              .where((s) => s.url == cleanUrl)
+              .firstOrNull;
+          unawaited(_apiClient.reportKey(
+            _deviceId,
+            sub?.name ?? name,
+            'sub',
+            cleanUrl,
+          ));
+        }
       } else {
         _customError = (res['error'] ?? 'sub_failed').toString();
       }
@@ -971,6 +1026,34 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Apply a native add/refresh-subscription result to the Dart
+  /// store: replace the subscription and the servers it imported
+  /// (subId == sub.id) with the returned metadata.
+  Future<void> _applySubResult(Map<String, dynamic> res) async {
+    final subMap = res['sub'];
+    if (subMap is! Map) {
+      await refreshCustomServers();
+      return;
+    }
+    final sub = Subscription.fromMap(subMap);
+    final imported = (res['servers'] as List? ?? [])
+        .whereType<Map>()
+        .map(CustomServer.fromMap)
+        .toList();
+    final kept =
+        _customServers.where((c) => c.subId != sub.id).toList();
+    final nextServers = [...kept, ...imported];
+    final nextSubs = [
+      ..._subscriptions.where((s) => s.id != sub.id),
+      sub,
+    ];
+    await _customStore.saveServers(nextServers);
+    await _customStore.saveSubscriptions(nextSubs);
+    _customServers = nextServers;
+    _subscriptions = nextSubs;
+    notifyListeners();
+  }
+
   /// Re-fetch one subscription's servers (its list is replaced).
   Future<void> refreshSubscription(String id) async {
     if (_subLoading) return;
@@ -980,7 +1063,7 @@ class AppState extends ChangeNotifier {
     try {
       final res = await _api.refreshSubscription(id: id);
       if (res['ok'] == true) {
-        await refreshCustomServers();
+        await _applySubResult(res);
       } else {
         _customError = (res['error'] ?? 'sub_failed').toString();
       }
@@ -1014,6 +1097,8 @@ class AppState extends ChangeNotifier {
     _customServers =
         _customServers.where((c) => c.subId != id).toList();
     _subscriptions = _subscriptions.where((s) => s.id != id).toList();
+    await _customStore.saveServers(_customServers);
+    await _customStore.saveSubscriptions(_subscriptions);
     if (_favorites.intersection(names).isNotEmpty) {
       _favorites = _favorites.difference(names);
       try {
@@ -1043,12 +1128,11 @@ class AppState extends ChangeNotifier {
     _redeemState = const RedeemState(status: RedeemStatus.loading);
     notifyListeners();
     try {
-      final res = await _api.redeem(code: clean);
-      if (res['ok'] == true) {
+      final res = await _apiClient.redeem(clean, _deviceId);
+      if (res != null && res.ok) {
         _isPremium = true;
-        _premiumDaysLeft = _asInt(res['daysLeft']);
-        final exp = (res['expiresAt'] ?? '').toString();
-        _premiumExpiresAt = exp.isEmpty ? null : exp;
+        _premiumDaysLeft = res.daysLeft;
+        _premiumExpiresAt = res.expiresAt;
         _lastRedeemedCode = clean;
         await _savePremiumPrefs();
         try {
@@ -1058,11 +1142,14 @@ class AppState extends ChangeNotifier {
             status: RedeemStatus.success, daysLeft: _premiumDaysLeft);
         notifyListeners();
         await refreshServers();
-      } else {
-        final msg = (res['messageMy'] ?? res['error'] ?? 'redeem_failed')
-            .toString();
+      } else if (res != null) {
+        final msg = res.messageMy ?? res.error ?? 'redeem_failed';
         _redeemState =
             RedeemState(status: RedeemStatus.error, message: msg);
+        notifyListeners();
+      } else {
+        _redeemState = const RedeemState(
+            status: RedeemStatus.error, message: 'network');
         notifyListeners();
       }
     } catch (_) {

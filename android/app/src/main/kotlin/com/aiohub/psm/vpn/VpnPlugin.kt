@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -12,7 +14,6 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.aiohub.psm.vpn.data.ApiClient
 import com.aiohub.psm.vpn.data.CustomServer
 import com.aiohub.psm.vpn.data.CustomServerStore
 import com.aiohub.psm.vpn.data.DeviceIdStore
@@ -21,12 +22,10 @@ import com.aiohub.psm.vpn.data.ServerInfo
 import com.aiohub.psm.vpn.data.ServerRepository
 import com.aiohub.psm.vpn.data.Subscription
 import com.aiohub.psm.vpn.data.SubscriptionClient
-import com.aiohub.psm.vpn.data.UsageHistory
 import com.aiohub.psm.vpn.data.linkDisplayName
 import com.aiohub.psm.vpn.data.parseSubscriptionBody
 import com.aiohub.psm.vpn.security.DeviceSecurity
 import com.aiohub.psm.vpn.util.AppLog
-import com.aiohub.psm.vpn.vpn.PingTester
 import com.aiohub.psm.vpn.vpn.ServerLinkParser
 import com.aiohub.psm.vpn.vpn.VpnManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -43,20 +42,33 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.io.ByteArrayOutputStream
 
 /**
  * Flutter <-> Kotlin bridge for the AIO HUB PSM VPN port.
  *
- * The Dart side does UI + state; ALL tunnel, API, storage and
- * link-parsing work runs in the proven Kotlin code copied from the
- * v1.5.0 app (VpnManager, AioVpnService, VpnCore, ApiClient,
- * ServerRepository, CustomServerStore, PingTester, ...). Server
- * LINKS never cross to Dart — Dart connects by NAME only and the
- * plugin resolves the link natively. See CONTRACT.md for the full
- * method list and data shapes.
+ * THIN BRIDGE (v1.5.0-flutter-test, "full Flutter code" standard):
+ * Dart owns ALL app logic — the Backend API (redeem / status /
+ * key-report / update check), usage history, custom-server and
+ * subscription metadata, ping, the premium reminder and crash
+ * handling. This plugin is pure MethodChannel / EventChannel
+ * forwarding to the VPN ENGINE ONLY: VpnManager / AioVpnService /
+ * VpnCore, the server cache, the native link vault
+ * (CustomServerStore — the ONLY place server links live) and the
+ * subscription fetcher (SubscriptionClient — the ONLY place a
+ * subscription body, which contains links, is fetched and parsed).
+ *
+ * Server LINKS never cross to Dart — Dart connects by NAME only and
+ * the plugin resolves the link natively. The plugin passes only
+ * METADATA to Dart: server names, protocols (display labels),
+ * hosts/ports for ping, installed-app labels/icons. See CONTRACT.md
+ * for the full method list and data shapes.
+ *
+ * The free-usage report (POST /v1/free-usage) deliberately stays in
+ * native ApiClient: VpnManager calls it from the service while the
+ * VPN runs, even when the Flutter UI is dead — Dart cannot run
+ * then, so moving it would let the Backend's free-used total lag
+ * and weaken the 2h/day backstop.
  */
 class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
     EventChannel.StreamHandler, ActivityAware,
@@ -285,74 +297,11 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
                     )
                 }
             }
-            "getStatus" -> scope.launch {
-                val r = ApiClient.getStatus(deviceId, todayDateString())
-                withContext(Dispatchers.Main) {
-                    r.fold(
-                        onSuccess = { res ->
-                            if (res.ok) {
-                                VpnManager.syncFreeUsedFromServer(res.freeUsedSeconds)
-                                result.success(
-                                    mapOf(
-                                        "ok" to true,
-                                        "isPremium" to res.isPremium,
-                                        "daysLeft" to res.daysLeft,
-                                        "expiresAt" to res.expiresAt,
-                                        "freeUsedSeconds" to res.freeUsedSeconds,
-                                        "freeRemainingSeconds" to res.freeRemainingSeconds
-                                    )
-                                )
-                            } else {
-                                result.success(
-                                    mapOf(
-                                        "ok" to false,
-                                        "error" to (res.error ?: "status_failed")
-                                    )
-                                )
-                            }
-                        },
-                        onFailure = {
-                            result.success(mapOf("ok" to false, "error" to "network"))
-                        }
-                    )
-                }
-            }
-            "redeem" -> {
-                val code = call.argument<String>("code") ?: ""
-                scope.launch {
-                    val r = ApiClient.redeem(code, deviceId)
-                    withContext(Dispatchers.Main) {
-                        r.fold(
-                            onSuccess = { res ->
-                                if (res.ok) {
-                                    prefs.premiumDaysLeft = res.daysLeft
-                                    prefs.premiumExpiresAt = res.expiresAt ?: ""
-                                    prefs.lastRedeemedCode = code
-                                    result.success(
-                                        mapOf(
-                                            "ok" to true,
-                                            "isPremium" to true,
-                                            "daysLeft" to res.daysLeft,
-                                            "expiresAt" to res.expiresAt
-                                        )
-                                    )
-                                } else {
-                                    result.success(
-                                        mapOf(
-                                            "ok" to false,
-                                            "error" to (res.error ?: "redeem_failed"),
-                                            "messageMy" to res.messageMy
-                                        )
-                                    )
-                                }
-                            },
-                            onFailure = {
-                                result.success(mapOf("ok" to false, "error" to "network"))
-                            }
-                        )
-                    }
-                }
-            }
+            // getStatus / redeem moved to Dart (ApiClient in
+            // lib/services/api_client.dart). The Dart side calls the
+            // thin syncFreeUsed() below after a successful status so
+            // the service's local free counter still adopts the
+            // Backend's truth.
             "canConnect" -> {
                 val name = call.argument<String>("name") ?: ""
                 val server = resolveServer(name)
@@ -450,31 +399,41 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
                 removeSubscription(id)
                 result.success(null)
             }
-            "testPing" -> scope.launch {
-                val all = repository.servers +
-                    customStore.loadServers().map { it.toServerInfo() }
-                val map = PingTester.pingAll(all)
-                withContext(Dispatchers.Main) { result.success(map) }
+            // testPing moved to Dart (Socket.connect, lib/services/
+            // ping_service.dart). Dart fetches host/port pairs via
+            // getServerEndpoints() below — the LINKS stay native.
+            // getUsageHistory moved to Dart (lib/services/
+            // usage_history.dart). getUpdateInfo moved to Dart
+            // (lib/services/update_checker.dart, disabled in the
+            // test build).
+            "syncFreeUsed" -> {
+                // Thin forwarding for the Dart status call: adopt
+                // the Backend's free-used total into the service's
+                // local counter (same as the old native getStatus).
+                val seconds = (call.argument<Int>("seconds")
+                    ?: (call.argument<Long>("seconds"))?.toInt()) ?: 0
+                VpnManager.syncFreeUsedFromServer(seconds.toLong())
+                result.success(null)
             }
-            "getUsageHistory" -> {
-                val snap = UsageHistory.observe(appContext).value
-                result.success(
-                    mapOf(
-                        "todayDown" to snap.todayDown,
-                        "todayUp" to snap.todayUp,
-                        "monthDown" to snap.monthDown,
-                        "monthUp" to snap.monthUp,
-                        "last7" to snap.recentDays.map {
-                            mapOf("date" to it.date, "down" to it.downBytes, "up" to it.upBytes)
-                        }
-                    )
-                )
+            "getServerEndpoints" -> {
+                // Ping metadata ONLY: name + host + port + protocol
+                // for every server that has a link. No credentials,
+                // no link. Locked servers carry no link and are
+                // skipped, exactly like PingTester.pingAll did.
+                result.success(serverEndpoints())
+            }
+            "getInstalledApps" -> scope.launch {
+                // Split-tunnel app picker (AppPicker.kt, Kotlin):
+                // launcher apps, own package skipped, label +
+                // package + 96px PNG icon. Runs off the main thread;
+                // the icon work is the slow part.
+                val apps = withContext(Dispatchers.IO) { loadInstalledApps() }
+                withContext(Dispatchers.Main) { result.success(apps) }
             }
             "dismissFreeLimit" -> {
                 VpnManager.clearFreeLimitReached()
                 result.success(null)
             }
-            "getUpdateInfo" -> result.success(mapOf("available" to false))
             "getAppVersion" -> result.success(
                 mapOf(
                     "versionCode" to BuildConfig.VERSION_CODE,
@@ -565,11 +524,17 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
         "locked" to s.locked
     )
 
+    // Custom-server map for Dart — the LINK is deliberately never
+    // included. The protocol IS included (a display label derived
+    // natively from the link scheme, e.g. "VMess") so custom rows
+    // can show it, exactly like the Kotlin CustomServerRow does.
     private fun customToMap(s: CustomServer): Map<String, Any?> = mapOf(
         "id" to s.id,
         "name" to s.name,
+        "protocol" to protocolLabel(s.link),
         "source" to s.source,
-        "subId" to s.subId
+        "subId" to s.subId,
+        "addedAt" to s.addedAt
     )
 
     private fun subToMap(s: Subscription): Map<String, Any?> = mapOf(
@@ -594,8 +559,110 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
         return repository.freeServer()
     }
 
-    private fun todayDateString(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    /** Ping metadata for Dart: name + host + port + protocol for
+     *  every server with a link (feed + custom). No credentials,
+     *  no link. Hysteria2 is included with its host/port — Dart
+     *  returns -1 for it (TCP cannot measure UDP/QUIC), exactly
+     *  like PingTester did. */
+    private fun serverEndpoints(): List<Map<String, Any?>> {
+        val out = mutableListOf<Map<String, Any?>>()
+        val seen = mutableSetOf<String>()
+        fun addEndpoint(name: String, link: String) {
+            if (link.isBlank() || !seen.add(name)) return
+            val parsed = ServerLinkParser.parse(link) ?: return
+            val (host, port, protocol) = when (parsed) {
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Vless ->
+                    Triple(parsed.address, parsed.port, "VLESS")
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Vmess ->
+                    Triple(parsed.address, parsed.port, "VMess")
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Shadowsocks ->
+                    Triple(parsed.address, parsed.port, "SS")
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Trojan ->
+                    Triple(parsed.address, parsed.port, "Trojan")
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Socks ->
+                    Triple(parsed.address, parsed.port, "SOCKS")
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Http ->
+                    Triple(parsed.address, parsed.port, "HTTP")
+                is com.aiohub.psm.vpn.vpn.ParsedServer.Hysteria2 ->
+                    Triple(parsed.address, parsed.port, "Hysteria2")
+            }
+            if (host.isBlank() || port <= 0) return
+            out += mapOf(
+                "name" to name,
+                "host" to host,
+                "port" to port,
+                "protocol" to protocol
+            )
+        }
+        for (s in repository.servers) addEndpoint(s.name, s.link)
+        for (c in customStore.loadServers()) {
+            addEndpoint(c.name, c.toServerInfo().link)
+        }
+        return out
+    }
+
+    /** Split-tunnel app picker (AppPicker.kt, Kotlin): launcher
+     *  apps only, own package skipped, sorted by label. Icons are
+     *  downscaled to 96px PNG bytes so the channel payload stays
+     *  small; a missing icon is empty bytes (Dart shows a fallback).
+     *  Callers run this off the main thread. */
+    private fun loadInstalledApps(): List<Map<String, Any?>> {
+        val pm = appContext.packageManager
+        val ownPackage = appContext.packageName
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val infos = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(
+                        PackageManager.MATCH_ALL.toLong()
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            }
+        } catch (e: Exception) {
+            AppLog.e("VpnPlugin", "loadInstalledApps query failed", e)
+            return emptyList()
+        }
+        return infos
+            .mapNotNull { it.activityInfo?.packageName }
+            .distinct()
+            .filter { it != ownPackage }
+            .mapNotNull { pkg ->
+                try {
+                    val label = pm.getApplicationLabel(
+                        pm.getApplicationInfo(pkg, 0)
+                    ).toString()
+                    val iconBytes = try {
+                        val drawable = pm.getApplicationIcon(pkg)
+                        val size = 96
+                        val bitmap = Bitmap.createBitmap(
+                            size, size, Bitmap.Config.ARGB_8888
+                        )
+                        val canvas = Canvas(bitmap)
+                        drawable.setBounds(0, 0, size, size)
+                        drawable.draw(canvas)
+                        val stream = ByteArrayOutputStream()
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                        stream.toByteArray()
+                    } catch (_: Exception) {
+                        ByteArray(0)
+                    }
+                    mapOf<String, Any?>(
+                        "label" to label,
+                        "packageName" to pkg,
+                        "icon" to iconBytes
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            .sortedBy { (it["label"] as? String)?.lowercase() ?: "" }
+    }
 
     private fun protocolLabel(link: String): String = when {
         link.startsWith("vless://") -> "VLESS"
@@ -616,7 +683,7 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
         return "$base $n"
     }
 
-    /** Port of MainViewModel.addCustomKey. Returns {ok, error?, name?}. */
+    /** Port of MainViewModel.addCustomKey. Returns {ok, error?, name?, id?, protocol?}. The key-add report (POST /v1/key-report, full key) is done by DART now — the link is in Dart memory only transiently at paste time. */
     private fun addCustomKey(link: String): Map<String, Any?> {
         val raw = link.trim()
         if (raw.isBlank()) return mapOf("ok" to false, "error" to "empty_key")
@@ -631,10 +698,12 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
         val name = uniqueCustomName(linkDisplayName(raw, protocolLabel(raw)), current)
         val created = CustomServer(name = name, link = raw, source = "manual")
         customStore.saveServers(current + created)
-        scope.launch {
-            runCatching { ApiClient.reportKey(deviceId, name, "key", raw) }
-        }
-        return mapOf("ok" to true, "name" to name)
+        return mapOf(
+            "ok" to true,
+            "name" to name,
+            "id" to created.id,
+            "protocol" to protocolLabel(raw)
+        )
     }
 
     /** Port of MainViewModel.removeCustomServer. */
@@ -712,19 +781,24 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
                         )
                     customStore.saveSubscriptions(subs.filter { it.id != sub.id } + sub)
                     importSubscriptionServers(sub, links)
-                    if (existing == null) {
-                        scope.launch {
-                            runCatching { ApiClient.reportKey(deviceId, sub.name, "sub", cleanUrl) }
-                        }
-                    }
-                    mapOf("ok" to true, "sub" to subToMap(sub))
+                    // The sub-add report (POST /v1/key-report, full
+                    // sub URL) is done by DART now. Return the
+                    // imported servers' metadata so Dart can persist
+                    // them in its own store.
+                    val imported = customStore.loadServers()
+                        .filter { it.subId == sub.id }
+                    mapOf(
+                        "ok" to true,
+                        "sub" to subToMap(sub),
+                        "servers" to imported.map { customToMap(it) }
+                    )
                 }
             },
             onFailure = { mapOf("ok" to false, "error" to "sub_failed") }
         )
     }
 
-    /** Port of MainViewModel.refreshSubscription. */
+    /** Port of MainViewModel.refreshSubscription. Returns {ok, sub?, servers?, error?} so Dart can update its store (usage + imported servers). */
     private suspend fun refreshSubscription(id: String): Map<String, Any?> {
         val sub = customStore.loadSubscriptions().firstOrNull { it.id == id }
             ?: return mapOf("ok" to false, "error" to "sub_failed")
@@ -736,16 +810,21 @@ class VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
                     mapOf("ok" to false, "error" to "sub_empty")
                 } else {
                     val subs = customStore.loadSubscriptions()
+                    val updated = sub.copy(
+                        lastRefresh = System.currentTimeMillis(),
+                        usage = fetched.usage ?: sub.usage
+                    )
                     customStore.saveSubscriptions(
-                        subs.map {
-                            if (it.id == sub.id) it.copy(
-                                lastRefresh = System.currentTimeMillis(),
-                                usage = fetched.usage ?: it.usage
-                            ) else it
-                        }
+                        subs.map { if (it.id == sub.id) updated else it }
                     )
                     importSubscriptionServers(sub, links)
-                    mapOf("ok" to true)
+                    val imported = customStore.loadServers()
+                        .filter { it.subId == sub.id }
+                    mapOf(
+                        "ok" to true,
+                        "sub" to subToMap(updated),
+                        "servers" to imported.map { customToMap(it) }
+                    )
                 }
             },
             onFailure = { mapOf("ok" to false, "error" to "sub_failed") }

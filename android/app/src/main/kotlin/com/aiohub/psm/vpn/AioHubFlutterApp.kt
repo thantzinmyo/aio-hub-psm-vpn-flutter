@@ -1,11 +1,6 @@
 package com.aiohub.psm.vpn
 
-import android.app.Activity
 import android.app.Application
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.util.Log
 import com.aiohub.psm.vpn.util.AppLog
 import java.io.File
@@ -19,6 +14,13 @@ import java.io.File
  * core use, and go.Seq.setContext() registers the JVM with gomobile
  * as belt-and-braces — then the notification channels and the
  * VpnManager usage counters.
+ *
+ * The crash handler only WRITES the trace to aiohub-crash.txt now:
+ * the native crash-screen Activity (CrashActivity) is deleted —
+ * Dart errors show the Dart crash screen instead
+ * (CrashReporter / CrashScreen), and a native crash cannot show
+ * any UI. The premium-reminder channel is created by the Dart
+ * PremiumReminder (flutter_local_notifications) instead.
  */
 class AioHubFlutterApp : Application() {
 
@@ -33,7 +35,6 @@ class AioHubFlutterApp : Application() {
             AppLog.e("AioHubFlutterApp", "go.Seq.setContext failed", t)
         }
         com.aiohub.psm.vpn.data.UpdateDownloadReceiver.createChannel(this)
-        com.aiohub.psm.vpn.data.PremiumReminder.createChannel(this)
         com.aiohub.psm.vpn.vpn.VpnManager.initUsage(this)
         AppLog.d("AioHubFlutterApp", "AIO HUB PSM (Flutter) started")
     }
@@ -46,20 +47,14 @@ class AioHubFlutterApp : Application() {
             } catch (_: Exception) {
                 throwable.toString()
             }
+            // Write the trace for diagnosis, then let the default
+            // handler kill the process. There is no crash-screen
+            // Activity any more (CrashActivity deleted — Dart
+            // errors show the Dart crash screen instead, and a
+            // native crash cannot show any UI).
             try {
                 val dir = getExternalFilesDir(null) ?: filesDir
                 File(dir, "aiohub-crash.txt").writeText(trace)
-            } catch (_: Exception) {
-            }
-            try {
-                val intent = Intent(this, CrashActivity::class.java).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TASK
-                    )
-                    putExtra(CrashActivity.EXTRA_CRASH, trace)
-                }
-                startActivity(intent)
             } catch (_: Exception) {
             }
             defaultHandler?.uncaughtException(thread, throwable)

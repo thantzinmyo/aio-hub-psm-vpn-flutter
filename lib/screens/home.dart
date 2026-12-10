@@ -65,7 +65,12 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final palette = accentPalette(state.themeColor);
+    // Home is ALWAYS gold + black (Alexander's word): his brand
+    // design, NOT the stored theme colour. The stored themeColor may
+    // be Thingyan (cyan) — the Kotlin app shares these prefs, and his
+    // phone has Thingyan selected — which is why the first test APK
+    // showed a teal ring/cards/buttons. Gold = #D9A92C (Theme.kt).
+    final palette = goldPalette;
     final darkTheme = isDarkTheme(state, context);
     final scheme = Theme.of(context).colorScheme;
     final accentText = palette.textFor(darkTheme);
@@ -257,7 +262,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     AppStrings.t(state, 'selected_server'),
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
                           fontWeight: FontWeight.bold,
-                          color: scheme.primary,
+                          color: accentText,
                         ),
                   ),
                   const SizedBox(height: 6),
@@ -382,7 +387,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   AppStrings.t(state, 'data_usage'),
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
                         fontWeight: FontWeight.bold,
-                        color: scheme.primary,
+                        color: accentText,
                       ),
                 ),
                 const SizedBox(height: 6),
@@ -587,52 +592,6 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           }),
           const SizedBox(height: 20),
-          // Premium-expiry warning (v1.2.0): when 3 days or less are
-          // left, warn on Home too and offer a one-tap way to reach
-          // Admin to renew.
-          if (state.isPremium &&
-              state.premiumDaysLeft >= 0 &&
-              state.premiumDaysLeft <= 3) ...[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: dangerRed.withOpacity(0.12),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: dangerRed.withOpacity(0.6)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    state.premiumDaysLeft <= 0
-                        ? AppStrings.t(state, 'premium_expires_today')
-                        : AppStrings.t(state, 'premium_expiring',
-                            [state.premiumDaysLeft]),
-                    style: TextStyle(
-                      color: dangerText(darkTheme),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    AppStrings.t(state, 'premium_renew_msg'),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurface.withOpacity(0.9),
-                        ),
-                  ),
-                  const SizedBox(height: 8),
-                  GoldButton(
-                    text: AppStrings.t(state, 'renew'),
-                    palette: palette,
-                    onClick: () =>
-                        copyLink(context, state, TelegramLinks.admin),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
           // Premium state
           if (state.isPremium)
             AioCard(
@@ -644,7 +603,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Text(
                     '★ ${AppStrings.t(state, 'premium')}',
                     style: TextStyle(
-                      color: scheme.primary,
+                      color: accentText,
                       fontWeight: FontWeight.bold,
                     ),
                   ),

@@ -13,7 +13,6 @@ import androidx.core.app.NotificationCompat
 import com.aiohub.psm.vpn.MainActivity
 import com.aiohub.psm.vpn.R
 import com.aiohub.psm.vpn.data.ServerInfo
-import com.aiohub.psm.vpn.data.UsageHistory
 import com.aiohub.psm.vpn.util.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -398,11 +397,10 @@ class AioVpnService : VpnService() {
                 // Data usage (v1.2.0): accumulate the per-second bytes
                 // into the session / today / total counters.
                 VpnManager.addTraffic(downSpeed, upSpeed)
-                // Data usage history (v1.4.0): the same per-second
-                // bytes into the per-day history for the Data Usage
-                // card (month + today + last 7 days). VpnManager's
-                // own counters above are untouched.
-                UsageHistory.record(applicationContext, downSpeed, upSpeed)
+                // Data usage history (v1.4.0) is recorded by DART
+                // now (UsageHistoryService, from the 1s getVpnState
+                // poll deltas). VpnManager's own counters above are
+                // untouched.
                 // Free-server daily limit (v1.2.3): when connected to
                 // a FREE server, count the seconds; at 2 hours/day the
                 // Backend limit is reached — stop the tunnel. The
@@ -457,7 +455,6 @@ class AioVpnService : VpnService() {
             statsJob?.cancel()
             statsJob = null
             VpnManager.flushUsage()
-            UsageHistory.flush(applicationContext)
             VpnManager.flushFreeUsage()
             return
         }
@@ -493,9 +490,7 @@ class AioVpnService : VpnService() {
         // Data usage (v1.2.0): persist the counters now, so the last
         // seconds of this session are not lost if the app is killed.
         VpnManager.flushUsage()
-        // Data usage history (v1.4.0): same — flush the per-day
-        // history so the card survives an app restart.
-        UsageHistory.flush(applicationContext)
+        // (Data usage history flushes from Dart now, on disconnect.)
         // Free-server daily limit (v1.2.3): persist the free-time
         // counter and report any pending seconds to the Backend.
         VpnManager.flushFreeUsage()

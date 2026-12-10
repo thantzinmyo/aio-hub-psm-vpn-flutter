@@ -42,32 +42,6 @@ object ApiConfig {
 
 // ---- API models -----------------------------------------------------
 
-data class RedeemResponse(
-    @SerializedName("ok") val ok: Boolean = false,
-    @SerializedName("is_premium") val isPremium: Boolean = false,
-    @SerializedName("plan_days") val planDays: Int = 0,
-    @SerializedName("expires_at") val expiresAt: String? = null,
-    @SerializedName("days_left") val daysLeft: Int = 0,
-    @SerializedName("error") val error: String? = null,
-    @SerializedName("message_my") val messageMy: String? = null,
-    @SerializedName("message_en") val messageEn: String? = null
-)
-
-data class StatusResponse(
-    @SerializedName("ok") val ok: Boolean = false,
-    @SerializedName("device_id") val deviceId: String = "",
-    @SerializedName("is_premium") val isPremium: Boolean = false,
-    @SerializedName("expires_at") val expiresAt: String? = null,
-    @SerializedName("days_left") val daysLeft: Int = 0,
-    /** Seconds of free-server time used today (Backend truth). */
-    @SerializedName("free_used_seconds") val freeUsedSeconds: Long = 0L,
-    /** Seconds of free-server time left today (Backend truth). */
-    @SerializedName("free_remaining_seconds") val freeRemainingSeconds: Long = ApiConfig.FREE_DAILY_LIMIT_SECONDS,
-    @SerializedName("free_daily_limit_seconds") val freeDailyLimitSeconds: Long = ApiConfig.FREE_DAILY_LIMIT_SECONDS,
-    @SerializedName("error") val error: String? = null,
-    @SerializedName("message_my") val messageMy: String? = null
-)
-
 /** Response of POST /v1/free-usage — the Backend's accumulated free-server time. */
 data class FreeUsageResponse(
     @SerializedName("ok") val ok: Boolean = false,
@@ -96,14 +70,6 @@ data class ServersResponse(
     @SerializedName("device_id") val deviceId: String = "",
     @SerializedName("is_premium") val isPremium: Boolean = false,
     @SerializedName("servers") val servers: List<ServerInfo> = emptyList(),
-    @SerializedName("error") val error: String? = null,
-    @SerializedName("message_my") val messageMy: String? = null
-)
-
-/** Response of POST /v1/key-report — `reported` is true when the Admin's Telegram message went out. */
-data class KeyReportResponse(
-    @SerializedName("ok") val ok: Boolean = false,
-    @SerializedName("reported") val reported: Boolean = false,
     @SerializedName("error") val error: String? = null,
     @SerializedName("message_my") val messageMy: String? = null
 )
@@ -167,8 +133,12 @@ object ApiClient {
         // Certificate pinning (SecurityConfig.CERT_PINS): the app only
         // talks to the Backend when it presents the pinned Cloudflare
         // intermediate (WE1). A forged certificate from a user-installed
-        // CA (MITM proxy) is refused. All backend calls — redeem,
-        // status, servers — go through this one client.
+        // CA (MITM proxy) is refused. The calls left on this client
+        // are getServers (the link path) and reportFreeUsage (called
+        // by VpnManager from the service); redeem / status /
+        // key-report / update check moved to Dart (ApiClient in
+        // lib/services/api_client.dart) and use the system trust
+        // store — Dart cannot pin the intermediate (disclosed gap).
         SecurityConfig.certificatePinner()?.let { builder.certificatePinner(it) }
         builder.build()
     }
@@ -184,32 +154,6 @@ object ApiClient {
         .header("User-Agent", ApiConfig.USER_AGENT)
         .post(json.toRequestBody("application/json".toMediaType()))
         .build()
-
-    /** POST /v1/redeem — one code, one device, one use (enforced server-side). */
-    suspend fun redeem(code: String, deviceId: String): Result<RedeemResponse> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val body = gson.toJson(mapOf("code" to code, "device_id" to deviceId))
-                http.newCall(postJson("/v1/redeem", body)).execute().use { res ->
-                    val parsed = gson.fromJson(res.body?.string().orEmpty(), RedeemResponse::class.java)
-                    if (!parsed.ok) {
-                        return@runCatching parsed // carries error + message_my
-                    }
-                    parsed
-                }
-            }.onFailure { AppLog.e("Api", "redeem failed", it) }
-        }
-
-    /** GET /v1/status/{device_id}?date=yyyy-MM-dd — the date is the device-local day, so the free-server "today" matches what the user sees. */
-    suspend fun getStatus(deviceId: String, date: String = ""): Result<StatusResponse> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val path = if (date.isNotBlank()) "/v1/status/$deviceId?date=$date" else "/v1/status/$deviceId"
-                http.newCall(get(path)).execute().use { res ->
-                    gson.fromJson(res.body?.string().orEmpty(), StatusResponse::class.java)
-                }
-            }.onFailure { AppLog.e("Api", "status failed", it) }
-        }
 
     /**
      * POST /v1/free-usage — report seconds spent connected to a FREE
@@ -228,29 +172,6 @@ object ApiClient {
             }.onFailure { AppLog.e("Api", "free-usage report failed", it) }
         }
 
-    /**
-     * POST /v1/key-report — the app reports that the user added one
-     * of their own keys or a subscription link (v1.3.1). Sends the
-     * key NAME + device + time, and (v1.3.2, at the shop owner's
-     * request) the FULL key / sub URL as well, so the Admin can see
-     * exactly which key/sub was added. The Backend forwards the
-     * full value to the Admin's Telegram and never stores it in its
-     * database. Best-effort: failures are silent and never block
-     * adding the key.
-     */
-    suspend fun reportKey(deviceId: String, keyName: String, kind: String, keyValue: String = ""): Result<Boolean> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val body = gson.toJson(
-                    mapOf("device_id" to deviceId, "key_name" to keyName, "kind" to kind, "key_value" to keyValue)
-                )
-                http.newCall(postJson("/v1/key-report", body)).execute().use { res ->
-                    val parsed = gson.fromJson(res.body?.string().orEmpty(), KeyReportResponse::class.java)
-                    parsed.ok && res.isSuccessful
-                }
-            }.onFailure { AppLog.e("Api", "key-report failed", it) }
-        }
-
     /** GET /v1/servers?device_id=... — the ONLY way the app learns servers. */
     suspend fun getServers(deviceId: String): Result<ServersResponse> =
         withContext(Dispatchers.IO) {
@@ -261,27 +182,6 @@ object ApiClient {
             }.onFailure { AppLog.e("Api", "servers failed", it) }
         }
 
-    /**
-     * GET /v1/update — the latest release info (Backend v1.2.3),
-     * fetched server-side from the repo's update.json. Used by the
-     * update check (app v1.3.4): on some networks the phone cannot
-     * reach GitHub's raw host at all (direct or through the VPN),
-     * while the Backend host is always reachable — so the Backend is
-     * the first source and a direct GitHub fetch is only the
-     * fallback. Returns null on any failure, so callers fall
-     * through to the direct check.
-     */
-    suspend fun getUpdateInfo(): UpdateChecker.UpdateInfo? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                http.newCall(get("/v1/update")).execute().use { res ->
-                    if (!res.isSuccessful) return@runCatching null
-                    val parsed = gson.fromJson(res.body?.string().orEmpty(), UpdateChecker.UpdateInfo::class.java)
-                    if (parsed != null && parsed.versionCode > 0) parsed else null
-                }
-            }.onFailure { AppLog.e("Api", "update info failed", it) }
-                .getOrNull()
-        }
 }
 
 /**

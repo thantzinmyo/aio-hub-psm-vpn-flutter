@@ -126,6 +126,53 @@ class _RedeemScreenState extends State<RedeemScreen> {
                 ),
               ),
             ),
+          // Premium-expiry warning — moved from Home (Alexander's
+          // word: this card lives on Redeem ONLY, never on Home).
+          // Shown when 3 days or less are left, with a one-tap way
+          // to reach Admin to renew.
+          if (state.isPremium &&
+              state.premiumDaysLeft >= 0 &&
+              state.premiumDaysLeft <= 3) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: dangerRed.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: dangerRed.withOpacity(0.6)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    state.premiumDaysLeft <= 0
+                        ? AppStrings.t(state, 'premium_expires_today')
+                        : AppStrings.t(state, 'premium_expiring',
+                            [state.premiumDaysLeft]),
+                    style: TextStyle(
+                      color: dangerText(darkTheme),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    AppStrings.t(state, 'premium_renew_msg'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurface.withOpacity(0.9),
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  GoldButton(
+                    text: AppStrings.t(state, 'renew'),
+                    palette: palette,
+                    onClick: () =>
+                        copyLink(context, state, TelegramLinks.admin),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+          ],
           const SizedBox(height: 20),
           // Device ID — the admin generates codes for THIS id.
           Card(

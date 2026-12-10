@@ -47,13 +47,6 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
-        <!-- Shown when the app crashes (own process, survives the crash). -->
-        <activity
-            android:name=".CrashActivity"
-            android:exported="false"
-            android:process=":crash"
-            android:screenOrientation="portrait" />
-
         <!-- The VPN tunnel. Runs in the main process (v1) so it shares
              VpnManager state with the UI. -->
         <service

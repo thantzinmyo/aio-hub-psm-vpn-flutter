@@ -4,11 +4,12 @@
 // Keyed by the Kotlin string resource names. Placeholders (%1$d, %1$s,
 // %2$s, %3$s, %%) are kept as-is; [AppStrings.t] substitutes them.
 //
-// Two extra keys are Flutter-port additions (no Kotlin source string):
-//   'split_tunnel_picker_note' — the app picker needs a native method
-//     that is not in CONTRACT.md yet.
+// Extra keys are Flutter-port additions (no Kotlin source string):
 //   'update_test_build_msg' — Contact "Check for Updates" in the test
 //     build (the in-app update flow is DISABLED there).
+//   'crash_title' / 'crash_message' / 'copy_crash_report' / 'close' —
+//     crash screen (CrashActivity.kt hardcoded these in English;
+//     Myanmar translations are port additions).
 
 import '../app_state.dart';
 
@@ -400,17 +401,29 @@ class AppStrings {
 
   // Extra keys with no Kotlin source string (see header note).
   static const Map<String, String> extraEn = {
-    'split_tunnel_picker_note':
-        'The app picker needs a native method that is not available yet — type package names above for now.',
     'update_test_build_msg':
         'This is a test build — updates come from the team.',
+    // Split Tunnel screen: shown when no apps are excluded.
+    'split_tunnel_none':
+        'No apps excluded — all traffic goes through the VPN.',
+    // Crash screen (CrashActivity.kt hardcoded these in English).
+    'crash_title': 'AIO HUB PSM — App crashed.',
+    'crash_message':
+        'Please screenshot this screen and send it to support.',
+    'copy_crash_report': 'Copy crash report',
+    'close': 'Close',
   };
 
   static const Map<String, String> extraMy = {
-    'split_tunnel_picker_note':
-        'App ရွေးချယ်ခြင်းအတွက် native method မရသေးပါ — အထက်မှာ package နာမည်များ ရိုက်ထည့်ပါ။',
     'update_test_build_msg':
         'ဒါက test build ပါ — update များကို team ဆီက ရယူပါ။',
+    'split_tunnel_none':
+        'App တစ်ခုမှ မချန်လှပ်ထားပါ — traffic အားလုံး VPN ဖြင့်သွားပါမည်။',
+    'crash_title': 'AIO HUB PSM — App ပြုတ်ကျသွားပါပြီ။',
+    'crash_message':
+        'ဒီ screen ကို screenshot ရိုက်ပြီး support ကို ပို့ပေးပါ။',
+    'copy_crash_report': 'Crash report ကူးယူမည်',
+    'close': 'ပိတ်မည်',
   };
 
   /// Look up [key] in the current language map, falling back to English,
