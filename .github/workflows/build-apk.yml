@@ -70,8 +70,14 @@ jobs:
           unzip -o -q app-debug.apk -d apk-unpacked
           # The v1.5.0 Connect-crash fix must be present in the dex:
           # GeoAssets .dat copy + go.Seq.setContext, plus the
-          # notification startEpoch guard and the selected-server key.
-          for m in GeoAssets setContext selectedServerForDisplay startEpoch; do
+          # notification startEpoch guard and the explicit-selection
+          # bridge (getSelectedServer/selectServer in VpnPlugin).
+          # NOTE: selectedServerForDisplay is NOT a dex marker here —
+          # it lives in Dart (lib/app_state.dart:728, returns null
+          # until the user picks — Home shows no server), compiled
+          # into libapp.so, not dex. refreshServers() never writes
+          # _selectedServerName, and removeSubscription clears it.
+          for m in GeoAssets setContext getSelectedServer startEpoch; do
             n=$(strings apk-unpacked/classes*.dex | grep -c "$m" || true)
             echo "marker $m: $n"
             if [ "$n" -eq 0 ]; then echo "::error::missing dex marker: $m"; exit 1; fi
